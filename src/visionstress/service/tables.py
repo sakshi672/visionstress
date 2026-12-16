@@ -40,6 +40,7 @@ class RegisteredModel(Base):
     digest: Mapped[str] = mapped_column(String(64))
     provenance: Mapped[str] = mapped_column(Text)
     classes: Mapped[list] = mapped_column(JSON)
+    inference: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

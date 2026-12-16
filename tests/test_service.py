@@ -131,6 +131,7 @@ def test_alembic_initial_migration(tmp_path, monkeypatch):
     command.upgrade(config, "head")
     engine = make_engine(url)
     assert {"projects", "datasets", "registered_models", "jobs", "regression_suites", "suite_runs"}.issubset(set(inspect(engine).get_table_names()))
+    assert "inference" in {column["name"] for column in inspect(engine).get_columns("registered_models")}
     engine.dispose()
 
 

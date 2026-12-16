@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import cv2
+from PIL import Image, UnidentifiedImageError
 
 from visionstress.dataset import sha256
 
@@ -51,10 +52,19 @@ def validate_yolo_dataset(root: Path, allowed_root: Path, test_fraction: float =
     for image_id, path in enumerate(images, 1):
         if path.stat().st_size > MAX_IMAGE_BYTES:
             raise ValueError(f"Image exceeds size limit: {path.name}")
+        try:
+            with Image.open(path) as header:
+                declared_width, declared_height = header.size
+                if declared_width * declared_height > MAX_PIXELS:
+                    raise ValueError(f"Image exceeds pixel limit: {path.name}")
+        except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as error:
+            raise ValueError(f"Unreadable or oversized image: {path.name}") from error
         image = cv2.imread(str(path))
         if image is None:
             raise ValueError(f"Unreadable image: {path.name}")
         height, width = image.shape[:2]
+        if (width, height) != (declared_width, declared_height):
+            raise ValueError(f"Image dimensions changed during decoding: {path.name}")
         if width * height > MAX_PIXELS:
             raise ValueError(f"Image exceeds pixel limit: {path.name}")
         label_path = label_dir / f"{path.stem}.txt"

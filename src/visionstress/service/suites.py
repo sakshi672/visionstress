@@ -6,7 +6,8 @@ from tempfile import TemporaryDirectory
 
 from visionstress.evaluation import evaluate
 
-from .runner import EVALUATOR, INFERENCE
+from .runner import EVALUATOR
+from .inference import validated_inference
 
 GATE_METRICS = ("map50_95", "map50", "precision", "recall")
 
@@ -33,7 +34,7 @@ def build_snapshot(store, source_job, dataset, model, image_ids: list[int], metr
     environment = _artifact(store, source_job.id, "environment.json")
     if environment["dataset_sha256"] != dataset.digest or environment["model_sha256"] != model.digest:
         raise ValueError("Source evidence no longer matches the registered inputs")
-    if environment["inference"] != INFERENCE or environment["evaluation"] != EVALUATOR:
+    if environment["inference"] != validated_inference(source_job.spec.get("inference") or model.inference) or environment["evaluation"] != EVALUATOR:
         raise ValueError("Source evaluation settings differ from the current runner")
     chosen = set(image_ids)
     subset = dict(ground_truth)

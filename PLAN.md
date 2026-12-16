@@ -27,13 +27,13 @@ The COCO subset and existing runs are a development benchmark, not an independen
 ## Phase 2 — Dataset ingestion and trusted model registry
 
 - [x] Implement project create/list/edit/delete API and dashboard create/list flows.
-- [ ] Add dashboard project edit/delete controls.
+- [x] Add dashboard project edit/delete controls.
 - [x] Register YOLO-format datasets with image/label pairing, allowed formats, readable dimensions, normalized box bounds, valid class IDs, and duplicate checks.
-- [ ] Reject traversal, symlinks outside the storage root, oversized uploads, unsafe archives, and decompression bombs; test these failures.
+- [x] Reject traversal, symlinks outside the storage root, oversized uploads, unsafe archives, and decompression bombs; test these failures.
 - [x] Create deterministic, disjoint validation/test splits; store their manifests and hashes so leakage is detectable.
 - [x] Show dataset image count, box count, class distribution, and sample images.
 - [x] Register only approved YOLO11 detection checkpoints by trusted local path and pinned SHA-256; record checkpoint name, provenance, supported classes, and hash. Keep model uploads disabled.
-- [ ] Add configurable per-model inference settings to the registry; current fixed settings are saved per run.
+- [x] Add configurable per-model inference settings to the registry and snapshot them per run.
 - [x] Require matching model and dataset class names/order before evaluation.
 
 **Acceptance:** Invalid datasets and unapproved checkpoints are rejected before inference. A registered dataset can be independently revalidated against its stored manifest.
@@ -48,21 +48,21 @@ The COCO subset and existing runs are a development benchmark, not an independen
 - [x] Save raw predictions, ground truth, degradation, sample-size warnings, undefined metrics, seeds, model/dataset hashes, code hash, library versions, and evaluation settings.
 - [x] Test evaluator correctness on known examples and degradation math, including zero or undefined baselines.
 - [x] Verify metric reproducibility across repeated runs in the same PostgreSQL environment to a documented tolerance.
-- [ ] Decide whether to integrate the unmaintained MIT Albumentations package or its AGPL/commercial successor; current transforms use OpenCV/NumPy.
+- [x] Decide to retain direct OpenCV/NumPy transforms for this MVP, avoiding the unmaintained original Albumentations and the AGPL/commercial successor.
 
 **Acceptance:** Repeating a run in the same environment reproduces transformed images and metrics within documented numerical tolerances. Reported numbers come from saved inference artifacts.
 
 ## Phase 4 — Dashboard and failure discovery
 
 - [x] Build responsive overview, dataset/model registration, new-evaluation, job-status, and result views with empty and error states.
-- [ ] Add dedicated explorer views and polished loading states, then complete visual browser QA.
-- [ ] Show robustness overview, metric trends by condition/severity, per-class impact, and model version comparison from API data.
+- [x] Add a dedicated failure explorer, measured analytics, and loading states. Visual browser QA remains tracked above.
+- [x] Show robustness overview, metric trends by condition/severity, per-class impact, and matched model version comparison from API data.
 - [x] Identify false negatives, false positives, and localization failures with a documented simple class-aware matching rule.
 - [x] Rank examples by new false negatives, false positives, and localization failures.
-- [ ] Add repeatability ranking and clustering of visually similar failures.
+- [x] Add repeatability ranking and difference-hash clustering of visually similar failures.
 - [x] Show original and transformed images side by side with ground truth and predictions; save confidence and transform settings in linked artifacts.
 - [x] Test the API-backed project-creation frontend workflow with Vitest.
-- [ ] Test the full create-to-result frontend workflow.
+- [x] Test the full create-to-result frontend workflow.
 
 **Acceptance:** A user can trace a metric change to the underlying images, labels, predictions, and transformation parameters.
 
@@ -74,7 +74,7 @@ The COCO subset and existing runs are a development benchmark, not an independen
 - [x] Persist job state, progress, timestamps, errors, retries, and cancellation; run one worker at a time and enforce an execution timeout.
 - [x] Add API error-handling and job-state tests.
 - [x] Add suite selection, gate, and same-model reproducibility checks against the PostgreSQL worker.
-- [ ] Add archive/upload-security tests if an archive upload feature is introduced; registration currently accepts local directories only.
+- [x] Add archive/upload-security tests for traversal, links, decompression limits, upload size, and oversized image dimensions.
 - [x] Add GitHub Actions definitions for backend pytest, frontend Vitest/build, and migration checks; equivalent local checks passed.
 - [ ] Verify the workflow in GitHub Actions after code is published.
 
@@ -111,7 +111,7 @@ The API queues evaluations rather than running inference in a request. The worke
 - The PostgreSQL demo completed three jobs on 22 November 2026 using the locally downloaded 8-image COCO YOLO conversion (6 validation images, 54 boxes total). All three jobs remained completed after API/worker restart. Baseline mAP@0.5:0.95 was 0.3981; severity-3 brightness, Gaussian blur, and JPEG yielded 0.4055, 0.3995, and 0.3974. These are tiny-sample integration results, not production robustness estimates.
 - A repeat of the seeded brightness job matched baseline and stressed accuracy metrics within 1e-6. Ground-truth and per-image transformation-parameter artifacts matched byte-for-byte. Inference timing is hardware/load dependent and is excluded from the tolerance.
 - On 22 November 2026, a PostgreSQL regression suite selected two brightness failure images from job 1. A same-model candidate job completed with reference and candidate mAP@0.5:0.95 both 0.3471875491, so the 0.02-drop gate passed. Saved per-image transform parameters matched exactly; the 1e-6 accuracy tolerance passed. The two-image result is diagnostic only.
-- `pytest` passed 22 tests; frontend Vitest passed 2 tests, frontend production build passed, `pip check` found no broken requirements, and the frontend dependency audit reported zero vulnerabilities. Docker Compose API, web, proxy, sample-image, and comparison-image HTTP checks returned 200.
-- Browser visual QA could not run because the browser tool failed to initialize. Archive upload security, clustering, authentication, and broader frontend workflows remain open.
+- On 23 November 2026, `pytest` passed 27 tests, frontend Vitest passed 4 tests, and the frontend production build passed. PostgreSQL migrated to revision `0003_model_inference`. A custom-settings YOLO11n job (#7, one image) completed in the worker; the analytics and failure APIs returned its saved results. The rebuilt web container and its API proxy returned HTTP 200, and a malformed ZIP upload returned 422.
+- Browser visual QA remains open: both browser and Windows computer-use runtimes failed to initialize before a tab/window could be opened. This is a tooling limitation, not a passed UI check. The broader frontend workflow has an automated API-backed test, but it does not replace visual inspection.
 - Model uploads remain disabled. Never deserialize an unverified user-provided checkpoint or execute user-supplied model code.
 - This work made no Git staging, commit, or push changes.

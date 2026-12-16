@@ -1,8 +1,11 @@
 """REST API. Evaluation executes only in the separate worker process."""
 
 from pathlib import Path
+from tempfile import TemporaryDirectory
+import os
+import uuid
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -15,7 +18,11 @@ from .storage import LocalArtifactStore
 from .tables import Dataset, Job, Project, RegisteredModel, RegressionSuite, SuiteRun
 from .yolo_data import validate_yolo_dataset
 from .suites import GATE_METRICS, build_snapshot
-from .runner import EVALUATOR, INFERENCE
+from .runner import EVALUATOR
+from .inference import InferenceSettings, validated_inference
+from .auth import install_auth
+from .archives import MAX_UPLOAD_BYTES, extract_yolo_zip
+from .analysis import analytics, failure_explorer
 
 
 class ProjectInput(BaseModel):
@@ -32,6 +39,7 @@ class DatasetInput(BaseModel):
 class ModelInput(BaseModel):
     project_id: int
     checkpoint: str = Field(pattern=r"^yolo11[nsm]\.pt$")
+    inference: InferenceSettings = Field(default_factory=InferenceSettings)
 
 
 class EvaluationInput(BaseModel):
@@ -69,6 +77,7 @@ def create_app(session_factory=None, data_root: Path | None = None, model_root: 
     session_factory = session_factory or make_session_factory(make_engine())
     app = FastAPI(title="VisionStress API", version="0.1.0")
     app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"], allow_methods=["*"], allow_headers=["*"])
+    install_auth(app)
 
     @app.get("/api/health")
     def health():
@@ -137,6 +146,38 @@ def create_app(session_factory=None, data_root: Path | None = None, model_root: 
             db.flush()
             return record(item, "id", "project_id", "name", "digest", "manifest")
 
+    @app.post("/api/datasets/upload", status_code=201)
+    async def upload_dataset(request: Request, project_id: int, name: str = Query(min_length=1, max_length=120)):
+        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/zip":
+            raise HTTPException(415, "Upload a ZIP file with Content-Type: application/zip")
+        with session_factory() as db:
+            if not db.get(Project, project_id):
+                raise HTTPException(404, "Project not found")
+        data_root.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix=".visionstress-upload-", dir=data_root) as temporary:
+            archive_path = Path(temporary) / "upload.zip"
+            received = 0
+            with archive_path.open("wb") as output:
+                async for chunk in request.stream():
+                    received += len(chunk)
+                    if received > MAX_UPLOAD_BYTES:
+                        raise HTTPException(413, "Archive exceeds 100 MB upload limit")
+                    output.write(chunk)
+            destination = Path(temporary) / "dataset"
+            try:
+                manifest = extract_yolo_zip(archive_path, destination, data_root)
+            except (ValueError, OSError) as error:
+                raise HTTPException(422, str(error)) from error
+            final = data_root / f"upload-{uuid.uuid4().hex}"
+            with session_factory.begin() as db:
+                if not db.get(Project, project_id):
+                    raise HTTPException(404, "Project not found")
+                item = Dataset(project_id=project_id, name=name, root=str(final), digest=manifest["hash"], manifest=manifest)
+                db.add(item)
+                db.flush()
+                os.replace(destination, final)
+                return record(item, "id", "project_id", "name", "digest", "manifest")
+
     @app.get("/api/datasets/{dataset_id}/samples/{image_id}")
     def dataset_sample(dataset_id: int, image_id: int):
         with session_factory() as db:
@@ -154,7 +195,7 @@ def create_app(session_factory=None, data_root: Path | None = None, model_root: 
     @app.get("/api/models")
     def models(project_id: int):
         with session_factory() as db:
-            return [record(m, "id", "project_id", "name", "digest", "provenance", "classes") for m in db.scalars(select(RegisteredModel).where(RegisteredModel.project_id == project_id).order_by(RegisteredModel.id))]
+            return [{**record(m, "id", "project_id", "name", "digest", "provenance", "classes"), "inference": validated_inference(m.inference)} for m in db.scalars(select(RegisteredModel).where(RegisteredModel.project_id == project_id).order_by(RegisteredModel.id))]
 
     @app.post("/api/models", status_code=201)
     def register_model(body: ModelInput):
@@ -169,10 +210,10 @@ def create_app(session_factory=None, data_root: Path | None = None, model_root: 
             from ultralytics import YOLO
             names = YOLO(str(path)).names
             classes = [names[i] for i in range(len(names))]
-            item = RegisteredModel(project_id=body.project_id, name=body.checkpoint, path=str(path), digest=manifest["sha256"], provenance=manifest["source"], classes=classes)
+            item = RegisteredModel(project_id=body.project_id, name=body.checkpoint, path=str(path), digest=manifest["sha256"], provenance=manifest["source"], classes=classes, inference=body.inference.model_dump())
             db.add(item)
             db.flush()
-            return record(item, "id", "project_id", "name", "digest", "provenance", "classes")
+            return record(item, "id", "project_id", "name", "digest", "provenance", "classes", "inference")
 
     @app.post("/api/evaluations", status_code=202)
     def queue_evaluation(body: EvaluationInput):
@@ -183,7 +224,8 @@ def create_app(session_factory=None, data_root: Path | None = None, model_root: 
                 raise HTTPException(404, "Dataset or model not found in project")
             if dataset.manifest["classes"] != model.classes:
                 raise HTTPException(422, "Dataset class names/order must match model classes")
-            item = Job(project_id=body.project_id, dataset_id=body.dataset_id, model_id=body.model_id, spec=body.model_dump(), status="queued", progress=0)
+            spec = {**body.model_dump(), "inference": validated_inference(model.inference)}
+            item = Job(project_id=body.project_id, dataset_id=body.dataset_id, model_id=body.model_id, spec=spec, status="queued", progress=0)
             db.add(item)
             db.flush()
             return record(item, "id", "status", "progress", "spec")
@@ -242,7 +284,7 @@ def create_app(session_factory=None, data_root: Path | None = None, model_root: 
             snapshot = suite.snapshot
             if dataset.digest != snapshot["dataset_sha256"] or dataset.manifest["classes"] != model.classes:
                 raise HTTPException(422, "Dataset changed or model classes differ from suite")
-            if snapshot["inference"] != INFERENCE or snapshot["evaluation"] != EVALUATOR:
+            if snapshot["inference"] != validated_inference(snapshot["inference"]) or snapshot["evaluation"] != EVALUATOR:
                 raise HTTPException(409, "Runner settings changed since suite creation")
             spec = {"project_id": suite.project_id, "dataset_id": dataset.id, "model_id": model.id, "stress": snapshot["stress"], "severity": snapshot["severity"], "seed": snapshot["seed"], "max_images": len(snapshot["image_ids"]), "image_ids": snapshot["image_ids"], "inference": snapshot["inference"], "evaluation": snapshot["evaluation"]}
             job = Job(project_id=suite.project_id, dataset_id=dataset.id, model_id=model.id, spec=spec, status="queued", progress=0)
@@ -258,6 +300,13 @@ def create_app(session_factory=None, data_root: Path | None = None, model_root: 
         with session_factory() as db:
             return [record(j, "id", "status", "progress", "attempt", "error", "spec", "created_at", "finished_at") for j in db.scalars(select(Job).where(Job.project_id == project_id).order_by(Job.id.desc()))]
 
+    @app.get("/api/analytics")
+    def project_analytics(project_id: int):
+        with session_factory() as db:
+            if not db.get(Project, project_id):
+                raise HTTPException(404, "Project not found")
+            return analytics(db, project_id)
+
     @app.get("/api/jobs/{job_id}")
     def job(job_id: int):
         with session_factory() as db:
@@ -265,6 +314,17 @@ def create_app(session_factory=None, data_root: Path | None = None, model_root: 
             if not item:
                 raise HTTPException(404, "Job not found")
             return record(item, "id", "status", "progress", "attempt", "error", "spec", "result", "created_at", "started_at", "finished_at")
+
+    @app.get("/api/jobs/{job_id}/failures")
+    def failures(job_id: int):
+        with session_factory() as db:
+            item = db.get(Job, job_id)
+            if not item:
+                raise HTTPException(404, "Job not found")
+            try:
+                return failure_explorer(db, store, item)
+            except (ValueError, FileNotFoundError) as error:
+                raise HTTPException(409, str(error)) from error
 
     @app.post("/api/jobs/{job_id}/cancel")
     def cancel(job_id: int):

@@ -12,6 +12,7 @@ dependencies = [
   "pycocotools>=2.0.10,<3",
   "PyYAML>=6,<7",
   "opencv-python>=4.10,<6",
+  "Pillow>=10,<14",
   "numpy>=1.26,<3",
   "fastapi>=0.115,<1",
   "uvicorn>=0.34,<1",

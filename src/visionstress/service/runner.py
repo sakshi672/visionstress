@@ -19,9 +19,10 @@ from .stress import transform
 from .failures import rank_failures
 from .tables import Dataset, Job, RegisteredModel
 from .yolo_data import coco_annotations, validate_yolo_dataset
+from .inference import DEFAULT_INFERENCE, validated_inference
 
 
-INFERENCE = {"image_size": 640, "confidence": 0.001, "nms_iou": 0.7, "max_detections": 300}
+INFERENCE = DEFAULT_INFERENCE
 EVALUATOR = {"detection_confidence": 0.25, "matching_iou": 0.5, "max_detections": 100}
 
 
@@ -33,8 +34,8 @@ class JobCancelled(Exception):
     pass
 
 
-def _predict(model, image, image_id: int, mapping: dict[int, int], device) -> tuple[list[dict], float]:
-    result = model.predict(source=image, imgsz=INFERENCE["image_size"], conf=INFERENCE["confidence"], iou=INFERENCE["nms_iou"], max_det=INFERENCE["max_detections"], device=device, verbose=False)[0]
+def _predict(model, image, image_id: int, mapping: dict[int, int], device, inference: dict) -> tuple[list[dict], float]:
+    result = model.predict(source=image, imgsz=inference["image_size"], conf=inference["confidence"], iou=inference["nms_iou"], max_det=inference["max_detections"], device=device, verbose=False)[0]
     predictions = []
     for xyxy, score, class_id in zip(result.boxes.xyxy.cpu().numpy(), result.boxes.conf.cpu().numpy(), result.boxes.cls.cpu().numpy()):
         x1, y1, x2, y2 = map(float, xyxy)
@@ -68,6 +69,8 @@ def execute_job(session_factory, store, job_id: int, timeout_seconds: int = 1800
         manifest = dataset.manifest
         model_path = Path(registered.path)
         model_digest = registered.digest
+        model_inference = registered.inference
+    inference = validated_inference(spec.get("inference") or model_inference)
     actual = validate_yolo_dataset(dataset_root, dataset_root.parent)
     if actual["hash"] != manifest["hash"]:
         raise ValueError("Dataset changed since registration")
@@ -83,7 +86,7 @@ def execute_job(session_factory, store, job_id: int, timeout_seconds: int = 1800
         selected = spec["image_ids"]
         if not selected or len(selected) > 500 or len(set(selected)) != len(selected) or not set(selected) <= set(manifest["split"]["validation"]):
             raise ValueError("Suite image IDs must be distinct validation images")
-        if spec.get("inference") != INFERENCE or spec.get("evaluation") != EVALUATOR:
+        if spec.get("inference") != inference or spec.get("evaluation") != EVALUATOR:
             raise ValueError("Suite evaluation settings differ from the current runner")
     else:
         selected = manifest["split"]["validation"][:spec["max_images"]]
@@ -113,7 +116,7 @@ def execute_job(session_factory, store, job_id: int, timeout_seconds: int = 1800
             cv2.imwrite(str(store.job_dir(job_id) / f"original-{image_id}.jpg"), image)
             cv2.imwrite(str(store.job_dir(job_id) / f"stressed-{image_id}.jpg"), stressed_image)
         for name, source, predictions in (("baseline", image, baseline), ("stressed", stressed_image, stressed)):
-            found, latency = _predict(model, source, image_id, mapping, device)
+            found, latency = _predict(model, source, image_id, mapping, device, inference)
             predictions.extend(found)
             latencies[name].append(latency)
         with session_factory.begin() as db:
@@ -131,11 +134,11 @@ def execute_job(session_factory, store, job_id: int, timeout_seconds: int = 1800
     store.write_json(job_id, "baseline_predictions.json", baseline)
     store.write_json(job_id, "stressed_predictions.json", stressed)
     store.write_json(job_id, "transform_parameters.json", parameters)
-    source_paths = [Path(__file__), Path(__file__).with_name("stress.py"), Path(__file__).with_name("failures.py"), Path(__file__).resolve().parents[1] / "evaluation.py"]
+    source_paths = [Path(__file__), Path(__file__).with_name("stress.py"), Path(__file__).with_name("failures.py"), Path(__file__).with_name("inference.py"), Path(__file__).with_name("yolo_data.py"), Path(__file__).resolve().parents[1] / "evaluation.py"]
     source_hash = hashlib.sha256(b"".join(path.read_bytes() for path in source_paths)).hexdigest()
-    store.write_json(job_id, "environment.json", {"python": platform.python_version(), "visionstress": metadata.version("visionstress"), "code_sha256": source_hash, "torch": torch.__version__, "ultralytics": ultralytics.__version__, "opencv": cv2.__version__, "numpy": np.__version__, "pycocotools": metadata.version("pycocotools"), "device": str(device), "seed": spec["seed"], "model_sha256": model_digest, "dataset_sha256": manifest["hash"], "inference": INFERENCE, "evaluation": EVALUATOR, "timestamp_utc": datetime.now(timezone.utc).isoformat()})
+    store.write_json(job_id, "environment.json", {"python": platform.python_version(), "visionstress": metadata.version("visionstress"), "code_sha256": source_hash, "torch": torch.__version__, "ultralytics": ultralytics.__version__, "opencv": cv2.__version__, "numpy": np.__version__, "pycocotools": metadata.version("pycocotools"), "device": str(device), "seed": spec["seed"], "model_sha256": model_digest, "dataset_sha256": manifest["hash"], "inference": inference, "evaluation": EVALUATOR, "timestamp_utc": datetime.now(timezone.utc).isoformat()})
     ranked = rank_failures(ground_truth["annotations"], baseline, stressed, selected)
-    for example in ranked[:3]:
+    for example in ranked[:20]:
         image_id = example["image_id"]
         image = cv2.imread(str(dataset_root / "images" / image_info[image_id]["file_name"]))
         stressed_image, _ = transform(image, spec["stress"], spec["severity"], spec["seed"] + image_id)

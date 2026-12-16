@@ -15,11 +15,14 @@ services:
     build: .
     environment:
       VISIONSTRESS_DATABASE_URL: postgresql+psycopg://visionstress:visionstress@db:5432/visionstress
+      VISIONSTRESS_API_TOKEN: ${VISIONSTRESS_API_TOKEN:-}
+      VISIONSTRESS_COOKIE_SECURE: ${VISIONSTRESS_COOKIE_SECURE:-0}
     command: ["sh", "-c", "alembic upgrade head && uvicorn visionstress.service.api:app --host 0.0.0.0 --port 8000"]
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
       - ./src:/app/src:ro
+      - ./migrations:/app/migrations:ro
       - ./data:/app/data
       - ./models:/app/models:ro
       - ./outputs:/app/outputs
